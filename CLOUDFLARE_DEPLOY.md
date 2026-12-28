@@ -10,8 +10,21 @@ This repo includes:
 - **Build command**: `npm run build`
 - **Build output directory**: `dist`
 
-## Environment Variable Secret
-Under **Settings → Environment variables**, add:
-- **Name**: `GEMINI_API_KEY`
-- **Value**: Your Gemini API key
-- **Type**: **Encrypt (Secret)**
+## Environment Variable Secrets (with `wrangler.toml`)
+Because `wrangler.toml` is present in the repo, Cloudflare Pages manages plain variables in `wrangler.toml` and encrypted keys as **Secrets** in the Dashboard. Never paste API keys into `wrangler.toml` or Git.
+
+Under **Pages → Your Project → Settings → Variables and Secrets → Add**, set **Type: Secret**:
+- **Required (Primary)**: `GEMINI_API_KEY` — Your Google Gemini API key
+  - The backend automatically retries transient `503` high-demand errors across `gemini-helium` → `gemini-3.5-flash-lite` → `gemini-4-hydrogen`.
+- **Optional (Fallback)**: `OPENROUTER_API_KEY` — Your OpenRouter API key
+  - Automatically kicks in if `GEMINI_API_KEY` is omitted, hits a free-tier quota limit (`429`), or experiences high demand (`503`).
+- **Optional (Model Override)**: `OPENROUTER_MODEL` — Defaults to `openrouter/free` (automatically picks an available free model). Since this is not a secret, you can set it either in the Dashboard or under `[vars]` in `wrangler.toml`.
+
+Alternatively, add secrets via the Wrangler CLI:
+```bash
+npx wrangler pages secret put GEMINI_API_KEY
+npx wrangler pages secret put OPENROUTER_API_KEY
+```
+
+After saving secrets, trigger a new deployment (or push to GitHub) so the updated configuration takes effect.
+

@@ -19,7 +19,19 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL = 'gemini-helium';
+
+interface ModelSpec {
+  model: string;
+  thinkingLevel?: 'medium' | 'high';
+}
+
+const GEMINI_MODEL_CHAIN: ModelSpec[] = [
+  { model: 'gemini-helium', thinkingLevel: 'medium' },
+  { model: 'gemini-3.5-flash-lite' },
+  { model: 'gemini-4-hydrogen', thinkingLevel: 'medium' },
+];
+const DEFAULT_OPENROUTER_MODEL = 'openrouter/free';
+const MAX_ATTEMPTS_PER_MODEL = 2;
 
 const app = express();
 app.disable('x-powered-by');
@@ -82,15 +94,53 @@ const critiqueBodySchema = z.object({
   plan: z.any(),
 });
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    const err = new Error(
-      'GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets (or your Cloudflare environment variables).'
-    ) as Error & { status?: number };
-    err.status = 503;
-    throw err;
+type HttpError = Error & { status?: number; code?: string };
+
+function createHttpError(message: string, status: number, code?: string): HttpError {
+  const err = new Error(message) as HttpError;
+  err.status = status;
+  if (code) err.code = code;
+  return err;
+}
+
+function isTransientStatus(status?: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+function delayWithJitter(baseMs: number): Promise<void> {
+  const jitter = Math.floor(Math.random() * 300);
+  return new Promise((resolve) => setTimeout(resolve, baseMs + jitter));
+}
+
+function parseJsonObject<T>(raw: string): T {
+  const trimmed = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Model returned a non-object JSON payload.');
+    }
+    return parsed as T;
+  } catch {
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      const sliced = JSON.parse(trimmed.slice(start, end + 1));
+      if (sliced && typeof sliced === 'object' && !Array.isArray(sliced)) {
+        return sliced as T;
+      }
+    }
+    throw createHttpError('The AI model returned malformed JSON. Please retry.', 502, 'bad_json');
   }
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -98,20 +148,24 @@ function getGeminiClient(): GoogleGenAI {
 }
 
 function mapApiError(error: unknown): { status: number; message: string } {
-  const e = error as { status?: number; message?: string };
+  const e = error as HttpError;
   const msg = e?.message ?? 'Unexpected error while contacting the drafting engine.';
-  if (e?.status === 503) return { status: 503, message: msg };
   if (e?.status === 401 || e?.status === 403 || /api key|permission_denied/i.test(msg)) {
     return {
       status: 403,
-      message: 'API key was rejected or lacks permission. Please verify GEMINI_API_KEY in Settings > Secrets.',
+      message: 'API key was rejected or lacks permission. Please verify GEMINI_API_KEY or OPENROUTER_API_KEY in Settings > Secrets.',
     };
   }
   if (e?.status === 429 || /quota|resource_exhausted/i.test(msg)) {
     return {
       status: 429,
-      message: 'Usage limit reached temporarily. Please wait a minute and try again.',
+      message: msg.includes('OpenRouter')
+        ? msg
+        : 'API free-tier quota or rate limit reached. Wait a moment, enable billing, or configure OPENROUTER_API_KEY as a server fallback.',
     };
+  }
+  if (e?.status === 503) {
+    return { status: 503, message: msg };
   }
   if (e?.status === 404) {
     return { status: 502, message: 'Configured model was unavailable. Please retry shortly.' };
@@ -119,49 +173,190 @@ function mapApiError(error: unknown): { status: number; message: string } {
   return { status: e?.status && e.status >= 400 && e.status < 600 ? e.status : 500, message: msg };
 }
 
+async function callOpenRouterJson<T>(
+  prompt: string,
+  schema: Record<string, unknown>
+): Promise<T> {
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) {
+    throw createHttpError('OPENROUTER_API_KEY is not configured.', 503, 'missing_key');
+  }
+
+  const model = process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
+  const fullSystem = `${ARCH_GENIUS_SYSTEM_INSTRUCTION}\n\nIMPORTANT: Return ONLY a valid raw JSON object (no markdown fences, no commentary outside JSON) that strictly matches this JSON Schema:\n${JSON.stringify(schema)}`;
+
+  let lastError: HttpError | undefined;
+
+  for (let attempt = 0; attempt < MAX_ATTEMPTS_PER_MODEL; attempt++) {
+    try {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'X-Title': 'ArchGenius AI Architect',
+        },
+        body: JSON.stringify({
+          model,
+          response_format: { type: 'json_object' },
+          temperature: 0.4,
+          messages: [
+            { role: 'system', content: fullSystem },
+            { role: 'user', content: prompt },
+          ],
+        }),
+      });
+
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          throw createHttpError(
+            'OpenRouter API key was rejected. Check OPENROUTER_API_KEY in Settings > Secrets.',
+            403,
+            'auth_error'
+          );
+        }
+        if (res.status === 429) {
+          throw createHttpError(
+            'OpenRouter rate or free-tier limit reached temporarily. Please wait a moment and try again.',
+            429,
+            'quota_exceeded'
+          );
+        }
+        throw createHttpError(`OpenRouter fallback returned an error (${res.status}).`, res.status);
+      }
+
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string | null } }>;
+      };
+      const raw = data.choices?.[0]?.message?.content?.trim();
+      if (!raw) {
+        throw createHttpError('Empty response received from OpenRouter fallback.', 502, 'empty_response');
+      }
+      return parseJsonObject<T>(raw);
+    } catch (err) {
+      const e = err as HttpError;
+      lastError = e;
+      if (e?.status === 401 || e?.status === 403) throw e;
+      const canRetry = !e?.status || isTransientStatus(e.status) || e.code === 'bad_json' || e.code === 'empty_response';
+      if (!canRetry || attempt >= MAX_ATTEMPTS_PER_MODEL - 1) throw e;
+      await delayWithJitter(700 * (attempt + 1));
+    }
+  }
+
+  throw lastError ?? createHttpError('OpenRouter fallback failed.', 502);
+}
+
 async function callGeminiJson<T>(
   prompt: string,
   schema: Record<string, unknown>,
-  thinkingLevel: 'medium' | 'high' = 'medium'
+  preferredThinking: 'medium' | 'high' = 'medium'
 ): Promise<T> {
   const ai = getGeminiClient();
-  let lastError: unknown;
+  const hasOpenRouter = Boolean(process.env.OPENROUTER_API_KEY?.trim());
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const interaction = await ai.interactions.create({
-        model: MODEL,
-        system_instruction: ARCH_GENIUS_SYSTEM_INSTRUCTION,
-        input: prompt,
-        store: false,
-        generation_config: { thinking_level: thinkingLevel },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema,
-        },
-      });
+  if (!ai && !hasOpenRouter) {
+    throw createHttpError(
+      'No AI API key is configured on the server. Add GEMINI_API_KEY (or OPENROUTER_API_KEY) in Settings > Secrets.',
+      503,
+      'missing_key'
+    );
+  }
 
-      const raw = interaction.output_text?.trim();
-      if (!raw) throw new Error('Empty response received from the architectural engine.');
-      const cleaned = raw.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-      return JSON.parse(cleaned) as T;
-    } catch (err) {
-      lastError = err;
-      const status = (err as { status?: number })?.status;
-      if (status && status >= 400 && status < 500 && status !== 429) {
-        throw err;
-      }
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 700));
+  let lastError: HttpError | undefined;
+
+  if (ai) {
+    outer: for (const spec of GEMINI_MODEL_CHAIN) {
+      for (let attempt = 0; attempt < MAX_ATTEMPTS_PER_MODEL; attempt++) {
+        try {
+          const requestPayload: {
+            model: string;
+            system_instruction: string;
+            input: string;
+            store: boolean;
+            generation_config?: { thinking_level: 'medium' | 'high' };
+            response_format: {
+              type: 'text';
+              mime_type: 'application/json';
+              schema: Record<string, unknown>;
+            };
+          } = {
+            model: spec.model,
+            system_instruction: ARCH_GENIUS_SYSTEM_INSTRUCTION,
+            input: prompt,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema,
+            },
+          };
+
+          if (spec.thinkingLevel) {
+            requestPayload.generation_config = { thinking_level: preferredThinking };
+          }
+
+          const interaction = await ai.interactions.create(requestPayload);
+          const raw = interaction.output_text?.trim();
+          if (!raw) {
+            throw createHttpError('Empty response received from the architectural engine.', 502, 'empty_response');
+          }
+          return parseJsonObject<T>(raw);
+        } catch (err) {
+          const e = err as HttpError;
+          lastError = e;
+
+          if (e?.status === 401 || e?.status === 403 || /api key|permission_denied/i.test(e?.message ?? '')) {
+            break outer;
+          }
+
+          if (e?.status === 400 || e?.status === 404) {
+            break;
+          }
+
+          const canRetry =
+            !e?.status ||
+            isTransientStatus(e.status) ||
+            e.code === 'bad_json' ||
+            e.code === 'empty_response';
+
+          if (!canRetry || attempt >= MAX_ATTEMPTS_PER_MODEL - 1) {
+            break;
+          }
+
+          await delayWithJitter(600 * (attempt + 1));
+        }
       }
     }
   }
-  throw lastError;
+
+  if (hasOpenRouter) {
+    try {
+      return await callOpenRouterJson<T>(prompt, schema);
+    } catch (err) {
+      lastError = err as HttpError;
+    }
+  }
+
+  if (lastError?.status === 503) {
+    throw createHttpError(
+      hasOpenRouter
+        ? 'All configured AI models are temporarily experiencing high demand. Please retry in a few seconds.'
+        : 'Gemini models are temporarily experiencing high demand (HTTP 503). This is usually brief — please retry in a few seconds.',
+      503
+    );
+  }
+
+  throw lastError ?? createHttpError('Drafting service is temporarily unavailable.', 503);
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, configured: Boolean(process.env.GEMINI_API_KEY) });
+  const gemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const openrouter = Boolean(process.env.OPENROUTER_API_KEY?.trim());
+  res.json({
+    ok: true,
+    configured: gemini || openrouter,
+    providers: { gemini, openrouter },
+  });
 });
 
 app.post('/api/generate', checkRateLimit, async (req, res) => {
