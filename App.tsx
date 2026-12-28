@@ -3,14 +3,13 @@ import InputForm from './components/InputForm';
 import PlanDisplay from './components/PlanDisplay';
 import PlanComparison from './components/PlanComparison';
 import SavedArchive from './components/SavedArchive';
-import GuideView from './components/GuideView';
 import { generateFloorPlans } from './services/geminiService';
 import { DEFAULT_REQUIREMENTS, buildShowcaseProject } from './constants';
 import { normalizePlan } from './utils/geometry';
 import { deleteSavedProject, loadSavedProjects, upsertSavedProject } from './utils/storage';
 import type { PlanOption, SavedProject, UserRequirements } from './types';
 
-type ActiveRoute = 'studio' | 'compare' | 'saved' | 'guide';
+type ActiveRoute = 'studio' | 'compare' | 'saved';
 
 const App: React.FC = () => {
   const [route, setRoute] = useState<ActiveRoute>('studio');
@@ -84,7 +83,7 @@ const App: React.FC = () => {
             ArchGenius
           </button>
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#575B61]">
-            {([['studio', 'Studio'], ['compare', 'Compare'], ['saved', 'Saved'], ['guide', 'Deploy Guide']] as const).map(([id, label]) => (
+            {([['studio', 'Studio'], ['compare', 'Compare'], ['saved', 'Saved']] as const).map(([id, label]) => (
               <button key={id} type="button" onClick={() => setRoute(id)} className={`py-1 border-b transition-colors whitespace-nowrap shrink-0 cursor-pointer ${route === id ? 'text-[#14181F] border-[#1E3A8A]' : 'border-transparent hover:text-[#14181F]'}`}>{label}</button>
             ))}
           </nav>
@@ -97,7 +96,7 @@ const App: React.FC = () => {
       </header>
 
       <div className="no-print md:hidden flex items-center justify-around border-b border-[#DFD9CC] bg-[#FBF9F4] text-xs font-medium text-[#575B61]">
-        {([['studio', 'Studio'], ['compare', 'Compare'], ['saved', 'Saved'], ['guide', 'Deploy']] as const).map(([id, label]) => (
+        {([['studio', 'Studio'], ['compare', 'Compare'], ['saved', 'Saved']] as const).map(([id, label]) => (
           <button key={id} type="button" onClick={() => setRoute(id)} className={`py-2.5 px-3 border-b-2 whitespace-nowrap ${route === id ? 'text-[#14181F] border-[#1E3A8A]' : 'border-transparent'}`}>{label}</button>
         ))}
       </div>
@@ -110,7 +109,6 @@ const App: React.FC = () => {
         ))}
         {route === 'compare' && <PlanComparison plans={plans} requirements={requirements} activePlanId={activePlanId} onSelectPlan={(id) => { setActivePlanId(id); setRoute('studio'); }} />}
         {route === 'saved' && <SavedArchive projects={savedProjects} onLoad={(p) => { setProjectId(p.id); setRequirements(p.requirements); setPlans(p.plans.map((pl) => normalizePlan(pl, p.requirements))); setActivePlanId(p.activePlanId || p.plans[0]?.id || 1); setIsExample(Boolean(p.isExample)); setRoute('studio'); }} onDelete={(id) => { setSavedProjects(deleteSavedProject(id)); notify('Removed project from archive.'); }} onImport={(p) => { setSavedProjects(upsertSavedProject(p)); setProjectId(p.id); setRequirements(p.requirements); setPlans(p.plans.map((pl) => normalizePlan(pl, p.requirements))); setActivePlanId(p.activePlanId || p.plans[0]?.id || 1); setRoute('studio'); notify('Imported project JSON.'); }} onOpenShowcase={handleLoadShowcase} />}
-        {route === 'guide' && <GuideView />}
       </main>
 
       <footer className="no-print border-t border-[#DFD9CC] bg-[#FBF9F4] py-6 mt-8">
