@@ -1,90 +1,126 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import InputForm from './components/InputForm';
 import PlanDisplay from './components/PlanDisplay';
+import PlanComparison from './components/PlanComparison';
+import SavedArchive from './components/SavedArchive';
+import GuideView from './components/GuideView';
 import { generateFloorPlans } from './services/geminiService';
-import { UserRequirements, PlanOption, GenerationResponse } from './types';
-import { PenTool, LayoutTemplate } from 'lucide-react';
+import { DEFAULT_REQUIREMENTS, buildShowcaseProject } from './constants';
+import { normalizePlan } from './utils/geometry';
+import { deleteSavedProject, loadSavedProjects, upsertSavedProject } from './utils/storage';
+import type { PlanOption, SavedProject, UserRequirements } from './types';
+
+type ActiveRoute = 'studio' | 'compare' | 'saved' | 'guide';
 
 const App: React.FC = () => {
-  const [step, setStep] = useState<'input' | 'results'>('input');
+  const [route, setRoute] = useState<ActiveRoute>('studio');
+  const [requirements, setRequirements] = useState<UserRequirements>(DEFAULT_REQUIREMENTS);
   const [plans, setPlans] = useState<PlanOption[]>([]);
+  const [activePlanId, setActivePlanId] = useState<number>(1);
+  const [projectId, setProjectId] = useState<string>(() => `proj-${Date.now()}`);
+  const [isExample, setIsExample] = useState(false);
+  const [savedProjects, setSavedProjects] = useState<SavedProject[]>(() => loadSavedProjects());
   const [isLoading, setIsLoading] = useState(false);
-  const [userStyle, setUserStyle] = useState<string>('');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
-  const handleFormSubmit = async (data: UserRequirements) => {
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const notify = (msg: string) => setToast(msg);
+
+  const handleGenerate = async (data: UserRequirements) => {
+    setErrorMessage(null);
     setIsLoading(true);
-    setUserStyle(data.style);
     try {
-      const response: GenerationResponse = await generateFloorPlans(data);
-      if (response && response.options) {
-        setPlans(response.options);
-        setStep('results');
-      }
-    } catch (error: any) {
-      console.error("Failed to generate plans", error);
-      // Use the specific error message thrown by the service
-      const message = error instanceof Error ? error.message : "An unexpected error occurred. Please try again.";
-      alert(message);
+      const response = await generateFloorPlans(data);
+      if (!response?.options?.length) throw new Error('The drafting engine did not return floor plan schemes.');
+      const normalized = response.options.map((p, idx) => normalizePlan({ ...p, id: p.id || idx + 1, code: p.code || `A-10${idx + 1}` }, data));
+      const nextId = `proj-${Date.now()}`;
+      setProjectId(nextId);
+      setRequirements(data);
+      setPlans(normalized);
+      setActivePlanId(normalized[0].id);
+      setIsExample(false);
+      setRoute('studio');
+      setSavedProjects(upsertSavedProject({ id: nextId, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), requirements: data, plans: normalized, activePlanId: normalized[0].id }));
+      notify(`Drafted ${normalized.length} floor plan schemes and saved to your archive.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to generate floor plans right now.');
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleReset = () => {
-    setPlans([]);
-    setStep('input');
+  const handleLoadShowcase = () => {
+    const sample = buildShowcaseProject();
+    setProjectId(sample.id);
+    setRequirements(sample.requirements);
+    setPlans(sample.plans);
+    setActivePlanId(sample.activePlanId);
+    setIsExample(true);
+    setErrorMessage(null);
+    setRoute('studio');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveCurrent = () => {
+    if (plans.length === 0) return;
+    const idToSave = isExample ? `proj-${Date.now()}` : projectId;
+    setProjectId(idToSave);
+    setIsExample(false);
+    setSavedProjects(upsertSavedProject({ id: idToSave, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), requirements, plans, activePlanId }));
+    notify('Saved commission to local browser archive.');
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-blue-100">
-      {/* Header */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-50">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="bg-slate-900 p-2 rounded-lg">
-               <LayoutTemplate className="w-6 h-6 text-white" />
-            </div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-              ArchGenius <span className="text-blue-600 font-light">AI</span>
-            </h1>
-          </div>
-          <div className="hidden sm:flex items-center gap-4 text-sm font-medium text-slate-500">
-            <span className={step === 'input' ? 'text-blue-600' : ''}>1. Specify</span>
-            <span className="text-slate-300">/</span>
-            <span className={step === 'results' ? 'text-blue-600' : ''}>2. Design</span>
+    <div className="min-h-screen flex flex-col drafting-paper-bg text-[#14181F]">
+      <header className="no-print sticky top-0 z-40 bg-[#F8F6F1]/92 backdrop-blur-sm border-b border-[#DFD9CC]">
+        <div className="max-w-[1380px] mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
+          <button type="button" onClick={() => setRoute('studio')} className="font-serif text-2xl font-bold tracking-tight text-[#14181F] whitespace-nowrap shrink-0 cursor-pointer">
+            ArchGenius
+          </button>
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#575B61]">
+            {([['studio', 'Studio'], ['compare', 'Compare'], ['saved', 'Saved'], ['guide', 'Deploy Guide']] as const).map(([id, label]) => (
+              <button key={id} type="button" onClick={() => setRoute(id)} className={`py-1 border-b transition-colors whitespace-nowrap shrink-0 cursor-pointer ${route === id ? 'text-[#14181F] border-[#1E3A8A]' : 'border-transparent hover:text-[#14181F]'}`}>{label}</button>
+            ))}
+          </nav>
+          <div className="flex items-center shrink-0">
+            <button type="button" onClick={() => { setPlans([]); setIsExample(false); setErrorMessage(null); setRoute('studio'); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="px-4 py-2 text-xs font-semibold text-white bg-[#14181F] rounded-md hover:bg-[#1E3A8A] transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+              New Project
+            </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="flex flex-col items-center justify-center space-y-8">
-          
-          {step === 'input' && (
-            <div className="w-full text-center space-y-4 mb-8">
-              <h2 className="text-4xl md:text-5xl font-extrabold text-slate-900 tracking-tight">
-                Design Your Dream Home in Seconds
-              </h2>
-              <p className="text-lg text-slate-600 max-w-2xl mx-auto">
-                Powered by Gemini AI, ArchGenius creates professional architectural concepts tailored to your lifestyle, plot, and preferences.
-              </p>
-            </div>
-          )}
+      <div className="no-print md:hidden flex items-center justify-around border-b border-[#DFD9CC] bg-[#FBF9F4] text-xs font-medium text-[#575B61]">
+        {([['studio', 'Studio'], ['compare', 'Compare'], ['saved', 'Saved'], ['guide', 'Deploy']] as const).map(([id, label]) => (
+          <button key={id} type="button" onClick={() => setRoute(id)} className={`py-2.5 px-3 border-b-2 whitespace-nowrap ${route === id ? 'text-[#14181F] border-[#1E3A8A]' : 'border-transparent'}`}>{label}</button>
+        ))}
+      </div>
 
-          {step === 'input' ? (
-            <InputForm onSubmit={handleFormSubmit} isLoading={isLoading} />
-          ) : (
-            <PlanDisplay plans={plans} onReset={handleReset} stylePreference={userStyle} />
-          )}
-        </div>
+      <main className="flex-1 w-full max-w-[1380px] mx-auto px-5 sm:px-8 py-8 lg:py-10">
+        {route === 'studio' && (plans.length === 0 ? (
+          <InputForm value={requirements} onChange={setRequirements} onSubmit={handleGenerate} onLoadShowcase={handleLoadShowcase} isLoading={isLoading} errorMessage={errorMessage} />
+        ) : (
+          <PlanDisplay plans={plans} activePlanId={activePlanId} onSelectPlanId={setActivePlanId} requirements={requirements} onUpdatePlan={(u) => setPlans((prev) => prev.map((p) => (p.id === u.id ? u : p)))} onSaveProject={handleSaveCurrent} onReset={() => setPlans([])} onOpenCompare={() => setRoute('compare')} isExample={isExample} onNotify={notify} />
+        ))}
+        {route === 'compare' && <PlanComparison plans={plans} requirements={requirements} activePlanId={activePlanId} onSelectPlan={(id) => { setActivePlanId(id); setRoute('studio'); }} />}
+        {route === 'saved' && <SavedArchive projects={savedProjects} onLoad={(p) => { setProjectId(p.id); setRequirements(p.requirements); setPlans(p.plans.map((pl) => normalizePlan(pl, p.requirements))); setActivePlanId(p.activePlanId || p.plans[0]?.id || 1); setIsExample(Boolean(p.isExample)); setRoute('studio'); }} onDelete={(id) => { setSavedProjects(deleteSavedProject(id)); notify('Removed project from archive.'); }} onImport={(p) => { setSavedProjects(upsertSavedProject(p)); setProjectId(p.id); setRequirements(p.requirements); setPlans(p.plans.map((pl) => normalizePlan(pl, p.requirements))); setActivePlanId(p.activePlanId || p.plans[0]?.id || 1); setRoute('studio'); notify('Imported project JSON.'); }} onOpenShowcase={handleLoadShowcase} />}
+        {route === 'guide' && <GuideView />}
       </main>
 
-      {/* Footer */}
-      <footer className="bg-white border-t border-slate-200 mt-auto py-8">
-        <div className="max-w-7xl mx-auto px-4 text-center text-slate-400 text-sm">
-          <p>© {new Date().getFullYear()} ArchGenius AI. Conceptual designs for inspiration purposes. All Rights Reserved. Created By Samar Jeet Jamwal.</p>
+      <footer className="no-print border-t border-[#DFD9CC] bg-[#FBF9F4] py-6 mt-8">
+        <div className="max-w-[1380px] mx-auto px-5 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#575B61]">
+          <p>© {new Date().getFullYear()} ArchGenius Studio · Conceptual residential designs. Verify structural, zoning, and local building codes with a licensed architect.</p>
+          <p className="font-mono">Created by Samar Jeet Jamwal</p>
         </div>
       </footer>
+
+      {toast && <div role="status" className="no-print fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-md bg-[#14181F] text-white text-xs font-medium shadow-lg">{toast}</div>}
     </div>
   );
 };
