@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type {
   BudgetTier,
   ClimateZone,
@@ -16,6 +16,7 @@ interface InputFormProps {
   value: UserRequirements;
   onChange: (next: UserRequirements) => void;
   onSubmit: (data: UserRequirements) => void;
+  onCancel?: () => void;
   onLoadShowcase: () => void;
   isLoading: boolean;
   errorMessage?: string | null;
@@ -27,10 +28,24 @@ const InputForm: React.FC<InputFormProps> = ({
   value,
   onChange,
   onSubmit,
+  onCancel,
   onLoadShowcase,
   isLoading,
   errorMessage,
 }) => {
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const id = setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => clearInterval(id);
+  }, [isLoading]);
   const update = <K extends keyof UserRequirements>(key: K, val: UserRequirements[K]) => {
     onChange({ ...value, [key]: val });
   };
@@ -263,9 +278,20 @@ const InputForm: React.FC<InputFormProps> = ({
 
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <button type="submit" disabled={isLoading} className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-md bg-[#1E3A8A] hover:bg-[#172E6E] disabled:bg-[#9CA3AF] text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0">
-                {isLoading ? (<><Loader2 className="w-4 h-4 animate-spin" />Drafting 4 Architectural Schemes...</>) : (<>Generate 4 Floor Plans<ArrowRight className="w-4 h-4" /></>)}
+                {isLoading ? (<><Loader2 className="w-4 h-4 animate-spin" />Drafting 4 Schemes… {elapsedSec}s</>) : (<>Generate 4 Floor Plans<ArrowRight className="w-4 h-4" /></>)}
               </button>
-              <span className="text-xs text-[#575B61]">Takes ~12–20 seconds · Generates 2D geometry, metrics &amp; notes</span>
+              {isLoading && onCancel && (
+                <button type="button" onClick={onCancel} className="px-4 py-3 rounded-md border border-[#D6CEBE] bg-white hover:border-[#14181F] text-xs font-semibold text-[#14181F] transition-colors cursor-pointer whitespace-nowrap shrink-0">
+                  Cancel
+                </button>
+              )}
+              <span className="text-xs text-[#575B61]">
+                {isLoading
+                  ? elapsedSec >= 25
+                    ? 'Still drafting — automatically trying backup models if busy…'
+                    : 'Generating 2D geometry, metrics & notes (~15–30 seconds)'
+                  : 'Takes ~15–30 seconds · Generates 2D geometry, metrics & notes'}
+              </span>
             </div>
           </div>
 

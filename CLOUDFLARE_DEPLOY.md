@@ -15,7 +15,7 @@ Because `wrangler.toml` is present in the repo, Cloudflare Pages manages plain v
 
 Under **Pages → Your Project → Settings → Variables and Secrets → Add**, set **Type: Secret**:
 - **Required (Primary)**: `GEMINI_API_KEY` — Your Google Gemini API key
-  - The backend automatically retries transient `503` high-demand errors across `gemini-helium` → `gemini-3.5-flash-lite` → `gemini-4-hydrogen`.
+  - The backend uses the fast `gemini-3.5-flash-lite` model first and automatically falls back across `gemini-helium` → `gemini-4-hydrogen` with strict per-model timeouts so requests never hang.
 - **Optional (Fallback)**: `OPENROUTER_API_KEY` — Your OpenRouter API key
   - Automatically kicks in if `GEMINI_API_KEY` is omitted, hits a free-tier quota limit (`429`), or experiences high demand (`503`).
 - **Optional (Model Override)**: `OPENROUTER_MODEL` — Defaults to `openrouter/free` (automatically picks an available free model). Since this is not a secret, you can set it either in the Dashboard or under `[vars]` in `wrangler.toml`.

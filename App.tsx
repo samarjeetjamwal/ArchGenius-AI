@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import InputForm from './components/InputForm';
 import PlanDisplay from './components/PlanDisplay';
 import PlanComparison from './components/PlanComparison';
@@ -23,19 +23,40 @@ const App: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const abortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 3200);
     return () => clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
   const notify = (msg: string) => setToast(msg);
 
+  const handleCancelGenerate = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setIsLoading(false);
+    notify('Generation canceled.');
+  };
+
   const handleGenerate = async (data: UserRequirements) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setErrorMessage(null);
     setIsLoading(true);
     try {
-      const response = await generateFloorPlans(data);
+      const response = await generateFloorPlans(data, controller.signal);
       if (!response?.options?.length) throw new Error('The drafting engine did not return floor plan schemes.');
       const normalized = response.options.map((p, idx) => normalizePlan({ ...p, id: p.id || idx + 1, code: p.code || `A-10${idx + 1}` }, data));
       const nextId = `proj-${Date.now()}`;
@@ -48,8 +69,12 @@ const App: React.FC = () => {
       setSavedProjects(upsertSavedProject({ id: nextId, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), requirements: data, plans: normalized, activePlanId: normalized[0].id }));
       notify(`Drafted ${normalized.length} floor plan schemes and saved to your archive.`);
     } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to generate floor plans right now.');
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setIsLoading(false);
     }
   };
@@ -103,7 +128,7 @@ const App: React.FC = () => {
 
       <main className="flex-1 w-full max-w-[1380px] mx-auto px-5 sm:px-8 py-8 lg:py-10">
         {route === 'studio' && (plans.length === 0 ? (
-          <InputForm value={requirements} onChange={setRequirements} onSubmit={handleGenerate} onLoadShowcase={handleLoadShowcase} isLoading={isLoading} errorMessage={errorMessage} />
+          <InputForm value={requirements} onChange={setRequirements} onSubmit={handleGenerate} onCancel={handleCancelGenerate} onLoadShowcase={handleLoadShowcase} isLoading={isLoading} errorMessage={errorMessage} />
         ) : (
           <PlanDisplay plans={plans} activePlanId={activePlanId} onSelectPlanId={setActivePlanId} requirements={requirements} onUpdatePlan={(u) => setPlans((prev) => prev.map((p) => (p.id === u.id ? u : p)))} onSaveProject={handleSaveCurrent} onReset={() => setPlans([])} onOpenCompare={() => setRoute('compare')} isExample={isExample} onNotify={notify} />
         ))}

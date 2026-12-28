@@ -6,17 +6,19 @@ export interface Env {
 
 interface ModelSpec {
   model: string;
-  thinkingLevel?: 'medium';
+  thinkingLevel?: 'low' | 'medium';
+  timeoutMs: number;
 }
 
 const GEMINI_MODEL_CHAIN: ModelSpec[] = [
-  { model: 'gemini-helium', thinkingLevel: 'medium' },
-  { model: 'gemini-3.5-flash-lite' },
-  { model: 'gemini-4-hydrogen', thinkingLevel: 'medium' },
+  { model: 'gemini-3.5-flash-lite', timeoutMs: 50_000 },
+  { model: 'gemini-helium', thinkingLevel: 'low', timeoutMs: 20_000 },
+  { model: 'gemini-4-hydrogen', thinkingLevel: 'low', timeoutMs: 20_000 },
 ];
 
 const DEFAULT_OPENROUTER_MODEL = 'openrouter/free';
-const MAX_ATTEMPTS_PER_MODEL = 2;
+const OPENROUTER_TIMEOUT_MS = 35_000;
+const TOTAL_BUDGET_MS = 85_000;
 
 type HttpError = Error & { status?: number; code?: string };
 
@@ -27,13 +29,28 @@ function createHttpError(message: string, status: number, code?: string): HttpEr
   return err;
 }
 
-function isTransientStatus(status?: number): boolean {
-  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
-}
-
-function delayWithJitter(baseMs: number): Promise<void> {
-  const jitter = Math.floor(Math.random() * 300);
-  return new Promise((resolve) => setTimeout(resolve, baseMs + jitter));
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  label: string
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1000, timeoutMs));
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      throw createHttpError(
+        `${label} timed out after ${Math.round(timeoutMs / 1000)}s.`,
+        504,
+        'timeout'
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function parseJsonObject<T>(raw: string): T {
@@ -78,7 +95,8 @@ async function callSingleGeminiModel<T>(
   spec: ModelSpec,
   systemInstruction: string,
   prompt: string,
-  schema: Record<string, unknown>
+  schema: Record<string, unknown>,
+  timeoutMs: number
 ): Promise<T> {
   const endpoint = 'https://generativelanguage.googleapis.com/v1beta/interactions';
   const payload: Record<string, unknown> = {
@@ -97,14 +115,19 @@ async function callSingleGeminiModel<T>(
     payload.generation_config = { thinking_level: spec.thinkingLevel };
   }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
+  const res = await fetchWithTimeout(
+    endpoint,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+    timeoutMs,
+    spec.model
+  );
 
   if (!res.ok) {
     const text = await res.text().catch(() => '');
@@ -163,7 +186,8 @@ async function callOpenRouterJson<T>(
   env: Env,
   systemInstruction: string,
   prompt: string,
-  schema: Record<string, unknown>
+  schema: Record<string, unknown>,
+  timeoutMs: number
 ): Promise<T> {
   const apiKey = env.OPENROUTER_API_KEY?.trim();
   if (!apiKey) {
@@ -173,72 +197,59 @@ async function callOpenRouterJson<T>(
   const model = env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
   const fullSystem = `${systemInstruction}\n\nIMPORTANT: Return ONLY a valid raw JSON object (no markdown fences, no commentary outside JSON) that strictly matches this JSON Schema:\n${JSON.stringify(schema)}`;
 
-  let lastError: HttpError | undefined;
+  const res = await fetchWithTimeout(
+    'https://openrouter.ai/api/v1/chat/completions',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'X-Title': 'ArchGenius AI Architect',
+      },
+      body: JSON.stringify({
+        model,
+        response_format: { type: 'json_object' },
+        temperature: 0.4,
+        max_tokens: 8192,
+        messages: [
+          { role: 'system', content: fullSystem },
+          { role: 'user', content: prompt },
+        ],
+      }),
+    },
+    timeoutMs,
+    'OpenRouter fallback'
+  );
 
-  for (let attempt = 0; attempt < MAX_ATTEMPTS_PER_MODEL; attempt++) {
-    try {
-      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-          'X-Title': 'ArchGenius AI Architect',
-        },
-        body: JSON.stringify({
-          model,
-          response_format: { type: 'json_object' },
-          temperature: 0.4,
-          messages: [
-            { role: 'system', content: fullSystem },
-            { role: 'user', content: prompt },
-          ],
-        }),
-      });
-
-      if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          throw createHttpError(
-            'OpenRouter API key was rejected. Check your OPENROUTER_API_KEY secret in Cloudflare.',
-            403,
-            'auth_error'
-          );
-        }
-        if (res.status === 429) {
-          throw createHttpError(
-            'OpenRouter rate or free-tier limit reached temporarily. Please wait a moment and try again.',
-            429,
-            'quota_exceeded'
-          );
-        }
-        throw createHttpError(
-          `OpenRouter fallback returned an error (${res.status}).`,
-          res.status
-        );
-      }
-
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string | null } }>;
-      };
-      const raw = data.choices?.[0]?.message?.content?.trim();
-      if (!raw) {
-        throw createHttpError('Empty response returned by OpenRouter fallback.', 502, 'empty_response');
-      }
-      return parseJsonObject<T>(raw);
-    } catch (err) {
-      const e = err as HttpError;
-      lastError = e;
-      if (e?.status === 401 || e?.status === 403) {
-        throw e;
-      }
-      const canRetry = !e?.status || isTransientStatus(e.status) || e.code === 'bad_json' || e.code === 'empty_response';
-      if (!canRetry || attempt >= MAX_ATTEMPTS_PER_MODEL - 1) {
-        throw e;
-      }
-      await delayWithJitter(700 * (attempt + 1));
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      throw createHttpError(
+        'OpenRouter API key was rejected. Check your OPENROUTER_API_KEY secret in Cloudflare.',
+        403,
+        'auth_error'
+      );
     }
+    if (res.status === 429) {
+      throw createHttpError(
+        'OpenRouter rate or free-tier limit reached temporarily. Please wait a moment and try again.',
+        429,
+        'quota_exceeded'
+      );
+    }
+    throw createHttpError(
+      `OpenRouter fallback returned an error (${res.status}).`,
+      res.status
+    );
   }
 
-  throw lastError ?? createHttpError('OpenRouter fallback failed.', 502);
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string | null } }>;
+  };
+  const raw = data.choices?.[0]?.message?.content?.trim();
+  if (!raw) {
+    throw createHttpError('Empty response returned by OpenRouter fallback.', 502, 'empty_response');
+  }
+  return parseJsonObject<T>(raw);
 }
 
 function summarizeFailure(err: HttpError | undefined, hadOpenRouter: boolean): HttpError {
@@ -257,6 +268,14 @@ function summarizeFailure(err: HttpError | undefined, hadOpenRouter: boolean): H
         ? 'Both Gemini and OpenRouter rate/quota limits were reached. Please wait a minute and retry.'
         : 'API free-tier quota or rate limit reached. Wait a moment, enable billing, or add an OPENROUTER_API_KEY secret as a fallback.',
       429
+    );
+  }
+  if (err.status === 504 || err.code === 'timeout') {
+    return createHttpError(
+      hadOpenRouter
+        ? 'All configured AI models timed out under heavy load. Please retry in a few moments.'
+        : 'The AI drafting request timed out under heavy server load. Please try again in a few seconds.',
+      504
     );
   }
   if (err.status === 503) {
@@ -290,49 +309,50 @@ export async function callGeminiInteractions<T>(
     );
   }
 
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
   let lastError: HttpError | undefined;
 
   if (hasGemini) {
     const geminiKey = env.GEMINI_API_KEY!.trim();
-    outer: for (const spec of GEMINI_MODEL_CHAIN) {
-      for (let attempt = 0; attempt < MAX_ATTEMPTS_PER_MODEL; attempt++) {
-        try {
-          return await callSingleGeminiModel<T>(geminiKey, spec, systemInstruction, prompt, schema);
-        } catch (err) {
-          const e = err as HttpError;
-          lastError = e;
+    for (const spec of GEMINI_MODEL_CHAIN) {
+      const remaining = deadline - Date.now();
+      if (remaining < 4_000) break;
 
-          // Bad key: stop trying other Gemini models immediately
-          if (e?.status === 401 || e?.status === 403) {
-            break outer;
-          }
+      try {
+        return await callSingleGeminiModel<T>(
+          geminiKey,
+          spec,
+          systemInstruction,
+          prompt,
+          schema,
+          Math.min(spec.timeoutMs, remaining)
+        );
+      } catch (err) {
+        const e = err as HttpError;
+        lastError = e;
 
-          // Model unavailable / parameter mismatch: immediately try next model
-          if (e?.status === 400 || e?.status === 404) {
-            break;
-          }
-
-          const shouldRetrySameModel =
-            !e?.status ||
-            isTransientStatus(e.status) ||
-            e.code === 'bad_json' ||
-            e.code === 'empty_response';
-
-          if (!shouldRetrySameModel || attempt >= MAX_ATTEMPTS_PER_MODEL - 1) {
-            break;
-          }
-
-          await delayWithJitter(600 * (attempt + 1));
+        // Bad key: stop trying other Gemini models immediately
+        if (e?.status === 401 || e?.status === 403) {
+          break;
         }
       }
     }
   }
 
   if (hasOpenRouter) {
-    try {
-      return await callOpenRouterJson<T>(env, systemInstruction, prompt, schema);
-    } catch (err) {
-      lastError = err as HttpError;
+    const remaining = deadline - Date.now();
+    if (remaining >= 5_000) {
+      try {
+        return await callOpenRouterJson<T>(
+          env,
+          systemInstruction,
+          prompt,
+          schema,
+          Math.min(OPENROUTER_TIMEOUT_MS, remaining)
+        );
+      } catch (err) {
+        lastError = err as HttpError;
+      }
     }
   }
 
