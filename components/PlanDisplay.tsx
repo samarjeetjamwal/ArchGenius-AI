@@ -24,6 +24,7 @@ interface PlanDisplayProps {
   onReset: () => void;
   onOpenCompare: () => void;
   isExample?: boolean;
+  remainingCredits?: number | null;
   onNotify: (msg: string) => void;
 }
 
@@ -46,6 +47,7 @@ const PlanDisplay: React.FC<PlanDisplayProps> = ({
   onReset,
   onOpenCompare,
   isExample = false,
+  remainingCredits = null,
   onNotify,
 }) => {
   const activePlan = plans.find((p) => p.id === activePlanId) || plans[0];
@@ -147,6 +149,11 @@ const PlanDisplay: React.FC<PlanDisplayProps> = ({
           <h2 className="font-serif text-3xl lg:text-4xl font-semibold text-[#14181F]">{requirements.projectName}</h2>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          {typeof remainingCredits === 'number' && (
+            <span className="inline-flex items-center px-2.5 py-1.5 rounded bg-[#EFECE3] border border-[#DFD9CC] text-xs font-mono font-medium text-[#14181F] tabular-nums whitespace-nowrap shrink-0">
+              Credits left: {remainingCredits}
+            </span>
+          )}
           <button type="button" onClick={onReset} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[#DFD9CC] bg-white text-xs font-medium text-[#575B61] hover:text-[#14181F] cursor-pointer whitespace-nowrap shrink-0"><ArrowLeft className="w-3.5 h-3.5" />Edit Brief</button>
           <button type="button" onClick={onOpenCompare} className="px-3.5 py-2 rounded-md border border-[#DFD9CC] bg-white text-xs font-medium text-[#14181F] hover:border-[#1E3A8A] cursor-pointer whitespace-nowrap shrink-0">Compare All 4</button>
           <button type="button" onClick={onSaveProject} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#14181F] text-white text-xs font-medium hover:bg-[#1E3A8A] cursor-pointer whitespace-nowrap shrink-0"><Bookmark className="w-3.5 h-3.5" />Save Project</button>

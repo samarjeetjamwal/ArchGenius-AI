@@ -8,18 +8,26 @@ import type {
 } from '../types';
 import { PLOT_PRESETS, STYLE_OPTIONS } from '../constants';
 import { CURRENCY_CONFIG, formatArea, formatLengthShort } from '../utils/geometry';
-import { ArrowRight, Compass, Loader2 } from 'lucide-react';
+import { ArrowRight, Compass, ExternalLink, Loader2 } from 'lucide-react';
 import heroStudioImg from '../src/assets/images/hero_architect_studio_1798443590808.jpg';
 import draftingDeskImg from '../src/assets/images/drafting_vellum_desk_1798443592716.jpg';
+
+const RAZORPAY_PAYMENT_URL = 'https://rzp.io/l/REPLACE_WITH_YOUR_LINK';
 
 interface InputFormProps {
   value: UserRequirements;
   onChange: (next: UserRequirements) => void;
+  userEmail: string;
+  onUserEmailChange: (email: string) => void;
+  accessCode: string;
+  onAccessCodeChange: (code: string) => void;
+  remainingCredits?: number | null;
   onSubmit: (data: UserRequirements) => void;
   onCancel?: () => void;
   onLoadShowcase: () => void;
   isLoading: boolean;
   errorMessage?: string | null;
+  errorStatus?: number | null;
 }
 
 const COMPASS_DIRS: CompassDirection[] = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -27,11 +35,17 @@ const COMPASS_DIRS: CompassDirection[] = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 
 const InputForm: React.FC<InputFormProps> = ({
   value,
   onChange,
+  userEmail,
+  onUserEmailChange,
+  accessCode,
+  onAccessCodeChange,
+  remainingCredits = null,
   onSubmit,
   onCancel,
   onLoadShowcase,
   isLoading,
   errorMessage,
+  errorStatus = null,
 }) => {
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -270,9 +284,77 @@ const InputForm: React.FC<InputFormProps> = ({
               <textarea id="requirements" rows={3} value={value.requirements} onChange={(e) => update('requirements', e.target.value)} className="w-full px-3.5 py-2.5 text-sm border border-[#DFD9CC] rounded-md bg-[#FBF9F4] focus:bg-white focus:border-[#1E3A8A] outline-none resize-y" />
             </div>
 
+            <div className="space-y-4 pt-4 border-t border-[#EFECE3]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="userEmail" className="block text-xs font-medium text-[#575B61]">
+                    Email
+                  </label>
+                  <input
+                    id="userEmail"
+                    type="email"
+                    autoComplete="email"
+                    value={userEmail}
+                    onChange={(e) => onUserEmailChange(e.target.value)}
+                    placeholder="Enter your email"
+                    className="w-full px-3.5 py-2.5 text-sm border border-[#DFD9CC] rounded-md bg-[#FBF9F4] focus:bg-white focus:border-[#1E3A8A] outline-none"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="accessCode" className="block text-xs font-medium text-[#575B61]">
+                    Access Code
+                  </label>
+                  <input
+                    id="accessCode"
+                    type="text"
+                    autoComplete="off"
+                    value={accessCode}
+                    onChange={(e) => onAccessCodeChange(e.target.value)}
+                    placeholder="Enter access code"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono border border-[#DFD9CC] rounded-md bg-[#FBF9F4] focus:bg-white focus:border-[#1E3A8A] outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <a
+                  href={RAZORPAY_PAYMENT_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-md border border-[#1E3A8A]/30 bg-[#FBF9F4] hover:border-[#1E3A8A] hover:bg-white text-xs font-semibold text-[#1E3A8A] transition-colors whitespace-nowrap shrink-0"
+                >
+                  Buy Credits (₹199 for 5 Plans)
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+                {typeof remainingCredits === 'number' && (
+                  <span className="inline-flex items-center px-2.5 py-1 rounded bg-[#EFECE3] border border-[#DFD9CC] text-xs font-mono font-medium text-[#14181F] tabular-nums">
+                    Credits left: {remainingCredits}
+                  </span>
+                )}
+              </div>
+            </div>
+
             {errorMessage && (
-              <div role="alert" className="p-3.5 rounded-md border border-red-200 bg-red-50 text-sm text-red-900">
-                {errorMessage}
+              <div
+                role="alert"
+                className={`p-4 rounded-md border text-sm space-y-3 ${
+                  errorStatus === 401 || errorStatus === 403
+                    ? 'border-amber-300 bg-amber-50 text-amber-950'
+                    : 'border-red-200 bg-red-50 text-red-900'
+                }`}
+              >
+                <p className="font-medium leading-relaxed">{errorMessage}</p>
+                {(errorStatus === 401 || errorStatus === 403) && (
+                  <a
+                    href={RAZORPAY_PAYMENT_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[#14181F] hover:bg-[#1E3A8A] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Buy Credits (₹199 for 5 Plans)
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
               </div>
             )}
 

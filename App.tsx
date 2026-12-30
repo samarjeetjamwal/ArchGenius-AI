@@ -3,7 +3,7 @@ import InputForm from './components/InputForm';
 import PlanDisplay from './components/PlanDisplay';
 import PlanComparison from './components/PlanComparison';
 import SavedArchive from './components/SavedArchive';
-import { generateFloorPlans } from './services/geminiService';
+import { ApiError, generateFloorPlans } from './services/geminiService';
 import { DEFAULT_REQUIREMENTS, buildShowcaseProject } from './constants';
 import { normalizePlan } from './utils/geometry';
 import { deleteSavedProject, loadSavedProjects, upsertSavedProject } from './utils/storage';
@@ -11,9 +11,28 @@ import type { PlanOption, SavedProject, UserRequirements } from './types';
 
 type ActiveRoute = 'studio' | 'compare' | 'saved';
 
+const STORAGE_EMAIL_KEY = 'archgenius_user_email';
+const STORAGE_CODE_KEY = 'archgenius_access_code';
+
 const App: React.FC = () => {
   const [route, setRoute] = useState<ActiveRoute>('studio');
   const [requirements, setRequirements] = useState<UserRequirements>(DEFAULT_REQUIREMENTS);
+  const [userEmail, setUserEmail] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_EMAIL_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [accessCode, setAccessCode] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_CODE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [remainingCredits, setRemainingCredits] = useState<number | null>(null);
+  const [isAdminUser, setIsAdminUser] = useState<boolean>(false);
   const [plans, setPlans] = useState<PlanOption[]>([]);
   const [activePlanId, setActivePlanId] = useState<number>(1);
   const [projectId, setProjectId] = useState<string>(() => `proj-${Date.now()}`);
@@ -21,6 +40,7 @@ const App: React.FC = () => {
   const [savedProjects, setSavedProjects] = useState<SavedProject[]>(() => loadSavedProjects());
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -36,6 +56,22 @@ const App: React.FC = () => {
       abortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_EMAIL_KEY, userEmail);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [userEmail]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_CODE_KEY, accessCode);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [accessCode]);
 
   const notify = (msg: string) => setToast(msg);
 
@@ -54,10 +90,22 @@ const App: React.FC = () => {
     abortRef.current = controller;
 
     setErrorMessage(null);
+    setErrorStatus(null);
     setIsLoading(true);
     try {
-      const response = await generateFloorPlans(data, controller.signal);
+      const response = await generateFloorPlans(
+        data,
+        { email: userEmail, accessCode },
+        controller.signal
+      );
       if (!response?.options?.length) throw new Error('The drafting engine did not return floor plan schemes.');
+      if (response.isAdmin) {
+        setIsAdminUser(true);
+        setRemainingCredits(null);
+      } else if (typeof response.remainingCredits === 'number') {
+        setIsAdminUser(false);
+        setRemainingCredits(response.remainingCredits);
+      }
       const normalized = response.options.map((p, idx) => normalizePlan({ ...p, id: p.id || idx + 1, code: p.code || `A-10${idx + 1}` }, data));
       const nextId = `proj-${Date.now()}`;
       setProjectId(nextId);
@@ -67,9 +115,18 @@ const App: React.FC = () => {
       setIsExample(false);
       setRoute('studio');
       setSavedProjects(upsertSavedProject({ id: nextId, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), requirements: data, plans: normalized, activePlanId: normalized[0].id }));
-      notify(`Drafted ${normalized.length} floor plan schemes and saved to your archive.`);
+      notify(
+        typeof response.remainingCredits === 'number' && !response.isAdmin
+          ? `Drafted ${normalized.length} floor plan schemes. Credits left: ${response.remainingCredits}`
+          : `Drafted ${normalized.length} floor plan schemes and saved to your archive.`
+      );
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+      } else {
+        setErrorStatus(null);
+      }
       setErrorMessage(err instanceof Error ? err.message : 'Unable to generate floor plans right now.');
     } finally {
       if (abortRef.current === controller) {
@@ -128,9 +185,35 @@ const App: React.FC = () => {
 
       <main className="flex-1 w-full max-w-[1380px] mx-auto px-5 sm:px-8 py-8 lg:py-10">
         {route === 'studio' && (plans.length === 0 ? (
-          <InputForm value={requirements} onChange={setRequirements} onSubmit={handleGenerate} onCancel={handleCancelGenerate} onLoadShowcase={handleLoadShowcase} isLoading={isLoading} errorMessage={errorMessage} />
+          <InputForm
+            value={requirements}
+            onChange={setRequirements}
+            userEmail={userEmail}
+            onUserEmailChange={setUserEmail}
+            accessCode={accessCode}
+            onAccessCodeChange={setAccessCode}
+            remainingCredits={!isAdminUser ? remainingCredits : null}
+            onSubmit={handleGenerate}
+            onCancel={handleCancelGenerate}
+            onLoadShowcase={handleLoadShowcase}
+            isLoading={isLoading}
+            errorMessage={errorMessage}
+            errorStatus={errorStatus}
+          />
         ) : (
-          <PlanDisplay plans={plans} activePlanId={activePlanId} onSelectPlanId={setActivePlanId} requirements={requirements} onUpdatePlan={(u) => setPlans((prev) => prev.map((p) => (p.id === u.id ? u : p)))} onSaveProject={handleSaveCurrent} onReset={() => setPlans([])} onOpenCompare={() => setRoute('compare')} isExample={isExample} onNotify={notify} />
+          <PlanDisplay
+            plans={plans}
+            activePlanId={activePlanId}
+            onSelectPlanId={setActivePlanId}
+            requirements={requirements}
+            onUpdatePlan={(u) => setPlans((prev) => prev.map((p) => (p.id === u.id ? u : p)))}
+            onSaveProject={handleSaveCurrent}
+            onReset={() => setPlans([])}
+            onOpenCompare={() => setRoute('compare')}
+            isExample={isExample}
+            remainingCredits={!isAdminUser ? remainingCredits : null}
+            onNotify={notify}
+          />
         ))}
         {route === 'compare' && <PlanComparison plans={plans} requirements={requirements} activePlanId={activePlanId} onSelectPlan={(id) => { setActivePlanId(id); setRoute('studio'); }} />}
         {route === 'saved' && <SavedArchive projects={savedProjects} onLoad={(p) => { setProjectId(p.id); setRequirements(p.requirements); setPlans(p.plans.map((pl) => normalizePlan(pl, p.requirements))); setActivePlanId(p.activePlanId || p.plans[0]?.id || 1); setIsExample(Boolean(p.isExample)); setRoute('studio'); }} onDelete={(id) => { setSavedProjects(deleteSavedProject(id)); notify('Removed project from archive.'); }} onImport={(p) => { setSavedProjects(upsertSavedProject(p)); setProjectId(p.id); setRequirements(p.requirements); setPlans(p.plans.map((pl) => normalizePlan(pl, p.requirements))); setActivePlanId(p.activePlanId || p.plans[0]?.id || 1); setRoute('studio'); notify('Imported project JSON.'); }} onOpenShowcase={handleLoadShowcase} />}

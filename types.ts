@@ -100,6 +100,8 @@ export interface PlanOption {
 
 export interface GenerationResponse {
   options: PlanOption[];
+  remainingCredits?: number;
+  isAdmin?: boolean;
 }
 
 export interface CritiqueReport {

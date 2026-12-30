@@ -19,6 +19,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const ADMIN_EMAIL = 'samarjeetjamwal@gmail.com';
+
+function safeEqual(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
 
 interface ModelSpec {
   model: string;
@@ -377,14 +387,34 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.post('/api/generate', checkRateLimit, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const accessCode = typeof body.accessCode === 'string' ? body.accessCode.trim() : '';
+  const adminMasterCode = process.env.ADMIN_MASTER_CODE?.trim() || '';
+  const isAdmin =
+    email === ADMIN_EMAIL &&
+    adminMasterCode.length > 0 &&
+    safeEqual(accessCode, adminMasterCode);
+
+  if (!isAdmin) {
+    if (!accessCode) {
+      return res.status(401).json({
+        error: 'Please enter a valid access code to generate floor plans.',
+      });
+    }
+    return res.status(403).json({
+      error: 'Invalid access code or 0 credits remaining. Please purchase a credit pack.',
+    });
+  }
+
   const parsed = requirementsSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid project specifications.', details: parsed.error.flatten() });
   }
   try {
     const prompt = buildGeneratePrompt(parsed.data as UserRequirements);
-    const data = await callGeminiJson(prompt, generationResponseSchema, 'medium');
-    return res.json(data);
+    const data = await callGeminiJson<Record<string, unknown>>(prompt, generationResponseSchema, 'medium');
+    return res.json({ ...data, isAdmin: true });
   } catch (error) {
     console.error('[api/generate]', error);
     const { status, message } = mapApiError(error);

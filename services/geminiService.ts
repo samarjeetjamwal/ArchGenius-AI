@@ -7,6 +7,15 @@ import type {
 
 const REQUEST_TIMEOUT_MS = 90_000;
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 async function postJson<T>(
   url: string,
   body: unknown,
@@ -42,19 +51,26 @@ async function postJson<T>(
     try {
       payload = (await response.json()) as { error?: string } & T;
     } catch {
-      throw new Error(`Server returned an unexpected response (${response.status}).`);
+      throw new ApiError(
+        `Server returned an unexpected response (${response.status}).`,
+        response.status
+      );
     }
 
     if (!response.ok) {
-      throw new Error(payload?.error || `Request failed with status ${response.status}.`);
+      throw new ApiError(
+        payload?.error || `Request failed with status ${response.status}.`,
+        response.status
+      );
     }
 
     return payload;
   } catch (err) {
     if ((err as Error)?.name === 'AbortError') {
       if (timedOut) {
-        throw new Error(
-          'Drafting timed out after 90 seconds. The AI service is busy right now — please try again.'
+        throw new ApiError(
+          'Drafting timed out after 90 seconds. The AI service is busy right now — please try again.',
+          504
         );
       }
       throw err;
@@ -66,11 +82,25 @@ async function postJson<T>(
   }
 }
 
+export interface AccessCredentials {
+  email?: string;
+  accessCode?: string;
+}
+
 export async function generateFloorPlans(
   requirements: UserRequirements,
+  credentials: AccessCredentials = {},
   signal?: AbortSignal
 ): Promise<GenerationResponse> {
-  return postJson<GenerationResponse>('/api/generate', requirements, signal);
+  return postJson<GenerationResponse>(
+    '/api/generate',
+    {
+      ...requirements,
+      email: credentials.email?.trim() ?? '',
+      accessCode: credentials.accessCode?.trim() ?? '',
+    },
+    signal
+  );
 }
 
 export async function refineFloorPlan(
