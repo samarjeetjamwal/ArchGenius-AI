@@ -12,7 +12,7 @@ import { ArrowRight, Compass, ExternalLink, Loader2 } from 'lucide-react';
 import heroStudioImg from '../src/assets/images/hero_architect_studio_1798443590808.jpg';
 import draftingDeskImg from '../src/assets/images/drafting_vellum_desk_1798443592716.jpg';
 
-const RAZORPAY_PAYMENT_URL = 'https://rzp.io/l/REPLACE_WITH_YOUR_LINK';
+const RAZORPAY_PAYMENT_URL = 'https://rzp.io/rzp/yI4WTkN';
 
 interface InputFormProps {
   value: UserRequirements;
@@ -323,7 +323,7 @@ const InputForm: React.FC<InputFormProps> = ({
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-md border border-[#1E3A8A]/30 bg-[#FBF9F4] hover:border-[#1E3A8A] hover:bg-white text-xs font-semibold text-[#1E3A8A] transition-colors whitespace-nowrap shrink-0"
                 >
-                  Buy Credits (₹199 for 5 Plans)
+                  Buy Credits (₹399 for 4 Plans)
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
                 {typeof remainingCredits === 'number' && (
@@ -351,7 +351,7 @@ const InputForm: React.FC<InputFormProps> = ({
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[#14181F] hover:bg-[#1E3A8A] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
                   >
-                    Buy Credits (₹199 for 5 Plans)
+                    Buy Credits (₹399 for 4 Plans)
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 )}
